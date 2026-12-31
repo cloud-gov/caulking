@@ -87,6 +87,18 @@ No repository scripts or configuration are copied to the private directory.
 The resolver never invokes lifecycle handlers or mutates the consumer checkout
 or selected installation; private temporary probe state is cleaned afterward.
 
+Before creating any temporary file or executing any probe, the resolver selects
+the first set variable in `TMPDIR`, `TEMP`, `TMP` order, or `/tmp` if none is set.
+An explicitly empty, relative, missing or non-directory base is rejected rather
+than silently falling back. The base is resolved physically, including symlinks,
+and must be outside the consumer root, selected manager package root and selected
+Node executable's parent directory. A shared ancestor such as `/tmp` is allowed:
+the fresh directory is a sibling, not a descendant of the protected trees. The
+new directory's physical location is checked again before execution. This path
+does not call `tempfile.gettempdir()`, whose discovery probe can itself write into
+an unsafe inherited base. Concurrent hostile filesystem mutation remains outside
+the guarantee; external isolation must prevent it.
+
 Consumer and installed JSON files are limited to 256 KiB and 32 nesting levels,
 must be regular non-symlink files, and must be strict UTF-8 JSON objects with no
 duplicate keys or nonstandard NaN/Infinity constants. Nonblocking no-follow file
@@ -146,7 +158,10 @@ Without overrides the suite locates Node/yarn/pnpm on PATH. Missing real fixture
 fail setup rather than silently skipping integration coverage. Tests execute
 both real packages and synthetic adversarial fixtures; they check direct layouts,
 selection errors, metadata and JSON bounds, wrapper/Corepack rejection, PATH with
-spaces, competing tools, explicit overrides, environment/config/script sentinels,
+spaces, competing tools, and same-name candidates in different PATH directories
+(reject an earlier invalid candidate without falling back; reversing the order
+or explicitly overriding with the real package succeeds). They also check
+environment/config/script sentinels,
 output/timeout bounds and signal cleanup. The workflow provisions tools separately
 and runs on both Ubuntu and macOS disposable hosted CI workers with pinned Python
 3.13.17 and Node 22.23.2; its test step is not a network firewall.

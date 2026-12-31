@@ -172,6 +172,28 @@ def clean_environment(path, home):
     }
 
 
+def outside_protected_trees(candidate, protected):
+    if any(candidate.is_relative_to(tree) for tree in protected):
+        fail("temporary directory must be outside the consumer and selected installation directories")
+
+
+def temporary_base(protected):
+    # Do not call gettempdir(): its writability probe creates files before we
+    # could check containment. An explicit dir also avoids its cached choice.
+    selected = next((os.environ[key] for key in ("TMPDIR", "TEMP", "TMP")
+                     if key in os.environ), "/tmp")
+    if not selected or not os.path.isabs(selected):
+        fail("temporary base must be an absolute existing directory")
+    try:
+        base = Path(selected).resolve(strict=True)
+    except (OSError, RuntimeError):
+        fail("temporary base must be an absolute existing directory")
+    if not base.is_dir():
+        fail("temporary base must be an absolute existing directory")
+    outside_protected_trees(base, protected)
+    return base
+
+
 class Termination:
     """Record signals without interrupting Popen ownership or group cleanup."""
 
@@ -271,11 +293,15 @@ def resolve(args):
     node = executable_path(args.node, "node", path)
     if not os.access(node, os.X_OK):
         fail("Node must be an executable regular file")
+    protected = (root, metadata.parent, node.parent)
+    base = temporary_base(protected)
     termination = Termination()
     termination.install()
     try:
-        with tempfile.TemporaryDirectory(prefix="caulking-manager-") as private:
-            private = str(Path(private).resolve(strict=True))
+        with tempfile.TemporaryDirectory(prefix="caulking-manager-", dir=base) as private:
+            physical = Path(private).resolve(strict=True)
+            outside_protected_trees(physical, protected)
+            private = str(physical)
             env = clean_environment(path, private)
             deadline = time.monotonic() + PROBE_SECONDS
             budget = [MAX_OUTPUT_BYTES]

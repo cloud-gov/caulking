@@ -135,9 +135,88 @@ console.log('1.22.22');
         entry = self.fake_package(source.replace("EXPECTED_PATH", json.dumps(path)).replace("REPO", json.dumps(str(self.repo))))
         self.run_cli("--manager-executable", entry)
 
+    def test_unsafe_temp_bases_rejected_without_execution_or_added_files(self):
+        sentinel = self.base / "must-not-execute"
+        node_dir = self.base / "node installation"
+        node_dir.mkdir()
+        node = node_dir / "node"
+        node.write_text("#!/bin/sh\nprintf BAD > '" + str(sentinel) + "'\nprintf 'v22.23.2\\n'\n")
+        node.chmod(0o700)
+        entry = self.fake_package("throw Error('must not execute')")
+        package_root = entry.parent.parent
+        for tree in (self.repo, package_root, node_dir):
+            nested = tree / "nested temp"
+            nested.mkdir()
+            alias = self.base / (tree.name + " alias")
+            alias.symlink_to(nested, target_is_directory=True)
+            for candidate in (tree, nested, alias):
+                for variable in ("TMPDIR", "TEMP", "TMP"):
+                    with self.subTest(tree=tree.name, candidate=str(candidate), variable=variable):
+                        for key in ("TMPDIR", "TEMP", "TMP"):
+                            self.env.pop(key, None)
+                        self.env[variable] = str(candidate)
+                        before = sorted(str(path.relative_to(self.base)) for path in self.base.rglob("*"))
+                        self.run_cli("--manager-executable", entry, "--node", node,
+                                     success=False, contains="outside the consumer")
+                        after = sorted(str(path.relative_to(self.base)) for path in self.base.rglob("*"))
+                        self.assertEqual(before, after)
+                        self.assertFalse(sentinel.exists())
+
+    def test_invalid_temp_base_and_no_fallback(self):
+        for value in ("", "relative", str(self.base / "missing"), str(self.repo / "package.json")):
+            with self.subTest(value=value):
+                self.env.update(TMPDIR=value, TEMP=str(self.base), TMP=str(self.base))
+                self.run_cli(success=False, contains="absolute existing directory")
+
+    def test_safe_sibling_temp_base_and_fallback_variables(self):
+        # A common ancestor is allowed; the actual private cwd is a sibling of
+        # the consumer, not inside it. Exercise physical symlink normalization.
+        alias = self.base / "safe base alias"
+        alias.symlink_to(self.base, target_is_directory=True)
+        for variable in ("TMPDIR", "TEMP", "TMP"):
+            with self.subTest(variable=variable):
+                for key in ("TMPDIR", "TEMP", "TMP"):
+                    self.env.pop(key, None)
+                self.env[variable] = str(alias)
+                self.run_cli()
+                self.assertEqual(list(self.base.glob("caulking-manager-*")), [])
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            self.env.pop(key, None)
+        self.run_cli()
+
     def test_missing_manager_does_not_fall_back_to_competing_manager(self):
         (self.bin / "yarn").unlink()
         self.run_cli(success=False, contains="missing from PATH")
+
+    def test_same_name_path_precedence_and_explicit_override(self):
+        bad_bin = self.base / "earlier competing bin"
+        bad_bin.mkdir()
+        sentinel = self.base / "bad candidate executed"
+        source = "#!/usr/bin/env node\nrequire('fs').writeFileSync(" + json.dumps(str(sentinel)) + ", 'BAD');\n"
+        for manager, options, diagnostic in (
+                ("yarn", {"name": "corepack"}, "Corepack"),
+                ("pnpm", {"version": "9.15.8"}, "installed package name/version")):
+            with self.subTest(manager=manager):
+                self.manifest(manager)
+                bad_entry = self.fake_package(source, manager=manager, **options)
+                bad_entry.chmod(0o700)
+                (bad_bin / manager).symlink_to(bad_entry)
+                self.env["PATH"] = str(bad_bin) + os.pathsep + str(self.bin)
+                # The later real package must not rescue an earlier invalid
+                # same-name candidate; neither candidate is probed on refusal.
+                self.run_cli(success=False, contains=diagnostic)
+                self.assertFalse(sentinel.exists())
+
+                self.env["PATH"] = str(self.bin) + os.pathsep + str(bad_bin)
+                result = self.run_cli()
+                self.assertEqual(result["entry"], self.managers[manager])
+                self.assertEqual(result["observed"], VERSIONS[manager])
+
+                self.env["PATH"] = str(bad_bin) + os.pathsep + str(self.bin)
+                result = self.run_cli("--manager-executable", self.managers[manager])
+                self.assertEqual(result["entry"], self.managers[manager])
+                self.assertEqual(result["observed"], VERSIONS[manager])
+                self.assertFalse(sentinel.exists())
 
     def test_missing_node(self):
         (self.bin / "node").unlink()
@@ -288,6 +367,35 @@ console.log('1.22.22');
 
 
 class PureValidationTests(unittest.TestCase):
+    def test_unsafe_temp_selection_precedes_any_tempfile_or_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            repo = base / "consumer"
+            repo.mkdir()
+            (repo / "package.json").write_text('{"packageManager":"yarn@1.22.22"}')
+            package = base / "manager"
+            (package / "bin").mkdir(parents=True)
+            entry = package / "bin" / "yarn.js"
+            entry.write_text("unused")
+            (package / "package.json").write_text(json.dumps({
+                "name": "yarn", "version": "1.22.22", "bin": {"yarn": "./bin/yarn.js"}}))
+            node_dir = base / "node"
+            node_dir.mkdir()
+            node = node_dir / "node"
+            node.write_text("unused")
+            node.chmod(0o700)
+            args = resolver.argparse.Namespace(repo=str(repo), manager_executable=str(entry), node=str(node))
+            with mock.patch.object(resolver.tempfile, "gettempdir") as discover, \
+                    mock.patch.object(resolver.tempfile, "TemporaryDirectory") as create, \
+                    mock.patch.object(resolver, "probe") as probe:
+                for tree in (repo, package, node_dir):
+                    with self.subTest(tree=tree.name), mock.patch.dict(os.environ, {"TMPDIR": str(tree), "PATH": str(base)}):
+                        with self.assertRaisesRegex(resolver.ResolutionError, "outside the consumer"):
+                            resolver.resolve(args)
+                discover.assert_not_called()
+                create.assert_not_called()
+                probe.assert_not_called()
+
     def test_supported_floor_and_major_ceiling(self):
         for selection in ("yarn@1.22.22", "yarn@1.99.0", "pnpm@9.15.9", "pnpm@9.99.0"):
             self.assertEqual("@".join(resolver.selected_manager({"packageManager": selection})), selection)
