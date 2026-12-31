@@ -54,6 +54,15 @@ requirement.
    prereleases, unsupported versions, probe failure, execution failure, and
    hook failure never trigger a retry or fallback to a different framework.
 
+Version banners must contain the identity and stable numeric version, optionally
+followed by one LF or CRLF. For prek only, an optional build suffix is accepted:
+` (LOWERCASE_HEX_COMMIT YYYY-MM-DD)`, with a 7–40 character commit and fixed-width
+numeric date. This covers the observed macOS banner
+`prek 0.4.0 (b570c73d2 2026-05-14)` as well as Linux's bare `prek 0.4.0`.
+The suffix is metadata, not a version override or provenance attestation; the
+same version bounds apply. pre-commit build suffixes, prereleases, arbitrary
+trailing text, and additional lines are rejected.
+
 The real-framework fixture pins **prek 0.4.0** and **pre-commit 4.2.0**. These
 are qualification baselines, not evidence that every admitted version has been
 tested. Qualification on both CI platforms is required before release; changing

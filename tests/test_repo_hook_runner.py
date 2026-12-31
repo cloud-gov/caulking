@@ -357,6 +357,55 @@ os.execv({self.real[name]!r}, [{self.real[name]!r}, *sys.argv[1:]])
                 self.wrap("pre-commit", before_exec=f"print('pre-commit {version}'); sys.exit(0)")
                 self.assertEqual(self.invoke().returncode, 2)
 
+    def test_observed_prek_build_banner_runs_real_hooks(self):
+        banner = "prek 0.4.0 (b570c73d2 2026-05-14)\n"
+        self.wrap("pre-commit")
+        self.wrap("prek", before_exec=(
+            f"if sys.argv[1] == '--version': sys.stdout.write({banner!r}); sys.exit(0)"
+        ))
+        result = self.invoke()
+        self.assert_success(result)
+        self.assertIn(banner.strip().encode(), result.stderr)
+        self.assertEqual([item["runner"] for item in self.records()], ["prek", "prek"])
+        self.assertTrue(self.records(self.hook_log))
+
+    def test_malformed_build_banners_and_out_of_range_versions_refused(self):
+        self.wrap("pre-commit")
+        banners = [
+            "prek 0.4.0 (b570c73d2 2026-05-14) extra\n",
+            "prek 0.4.0 (b570c73d2 2026-05-14)\nextra\n",
+            "prek 0.4.0\n(b570c73d2 2026-05-14)\n",
+            "prek 0.4.0 (b570c73d2 2026-05-14)\n\n",
+            "prek 0.4.0 (B570C73D2 2026-05-14)\n",
+            "prek 0.4.0 (z570c73d2 2026-05-14)\n",
+            "prek 0.4.0 (b570c7 2026-05-14)\n",
+            "prek 0.4.0 (" + "a" * 41 + " 2026-05-14)\n",
+            "prek 0.4.0 (b570c73d2 2026-5-14)\n",
+            "prek 0.4.0 (b570c73d2 2026/05/14)\n",
+            "prek 0.4.0 (b570c73d2 2026-05-14\n",
+            "prek 0.4.0rc1 (b570c73d2 2026-05-14)\n",
+            "prek 0.3.9 (b570c73d2 2026-05-14)\n",
+            "prek 1.0.0 (b570c73d2 2026-05-14)\n",
+        ]
+        for banner in banners:
+            with self.subTest(banner=banner):
+                self.log.unlink(missing_ok=True)
+                self.wrap("prek", before_exec=f"sys.stdout.write({banner!r}); sys.exit(0)")
+                result = self.invoke()
+                self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
+                self.assertEqual([item["runner"] for item in self.records()], ["prek"])
+                self.assertEqual(self.records(self.hook_log), [])
+
+    def test_pre_commit_build_suffix_is_not_accepted_for_explicit_override(self):
+        banner = "pre-commit 4.2.0 (b570c73d2 2026-05-14)\n"
+        runner = self.wrap("pre-commit", "operator wrapper", before_exec=(
+            f"sys.stdout.write({banner!r}); sys.exit(0)"
+        ))
+        result = self.invoke("--runner", str(runner))
+        self.assertEqual(result.returncode, 2, (result.stdout, result.stderr))
+        self.assertEqual([item["runner"] for item in self.records()], ["pre-commit"])
+        self.assertEqual(self.records(self.hook_log), [])
+
     def test_unlaunchable_selected_runner_does_not_fallback(self):
         self.wrap("pre-commit")
         broken = self.bin / "prek"

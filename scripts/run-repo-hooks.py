@@ -204,17 +204,25 @@ def main(argv=None):
             raise RunnerError("--repo must equal Git's physical working-tree root; parent lookup refused")
         config = configuration(repo)
         code, stdout, stderr = budget.run([runner, "--version"], repo, env)
-        match = re.fullmatch(rb"(prek|pre-commit) (\d+)\.(\d+)\.(\d+)\s*", stdout)
-        if code != 0 or match is None:
+        match = re.fullmatch(
+            rb"(?P<identity>prek|pre-commit) (?P<major>[0-9]+)\."
+            rb"(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)"
+            rb"(?P<build> \([0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}\))?"
+            rb"(?:\r?\n)?",
+            stdout,
+        )
+        if code != 0 or match is None or (
+            match["build"] is not None and match["identity"] != b"prek"
+        ):
             raise RunnerError(
                 "selected runner version probe failed or identity is unrecognized; no fallback; "
                 f"status={code}, stdout(first 2048 bytes)={stdout[:2048]!r}, "
                 f"stderr(first 2048 bytes)={stderr[:2048]!r}"
             )
-        identity = match[1].decode("ascii")
+        identity = match["identity"].decode("ascii")
         if expected_identity is not None and identity != expected_identity:
             raise RunnerError("selected runner reported a different identity; no fallback")
-        version = tuple(int(match[index]) for index in (2, 3, 4))
+        version = tuple(int(match[part]) for part in ("major", "minor", "patch"))
         if not FLOORS[identity] <= version < CEILINGS[identity]:
             raise RunnerError(f"unsupported {identity} version {version}; no fallback")
         selected = f"repo-hook-runner: selected {runner!r} ({stdout.decode('ascii').strip()})"
