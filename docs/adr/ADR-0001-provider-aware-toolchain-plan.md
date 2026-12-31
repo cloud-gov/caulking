@@ -1,6 +1,7 @@
 # ADR-0001: Provider-aware, read-only toolchain planning
 
 - Status: **Proposed**
+- Deciders: Maintainer/colleague decision pending; this proposal records no acceptance.
 - Date: 2026-12-31
 - Tracking: [cloud-gov/caulking#125](https://github.com/cloud-gov/caulking/issues/125)
 
@@ -24,6 +25,11 @@ Use a standalone Python CLI and explicitly provisioned `PyYAML==6.0.3` to parse
 one bounded, strict subset of real YAML. Reject duplicates, aliases, anchors,
 merges, explicit tags, unsupported shapes and unknown keys. Accept normal
 comments/quotes/flow forms without shell parsing or line-oriented guesses.
+Bound aggregate repository/hook counts and echoed string lengths before plan
+construction, not only input bytes. Incrementally encode into a capped 1 MiB
+buffer before emitting any plan bytes; reject output expansion with a compact
+error. This prevents repeated shared fields from amplifying a small input into
+an unbounded serialized plan.
 
 Recognize only exact Caulking and legacy template HTTPS provider URLs. Treat a
 small catalog as historical, advisory contract hints rather than a fetched

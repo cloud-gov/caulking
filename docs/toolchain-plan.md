@@ -22,12 +22,14 @@ The requirements file pins only `PyYAML==6.0.3`. The CLI checks that exact parse
 version and never installs it automatically. The pin is not a hash lock or a
 dependency security certification. Use `-I` to exclude consumer modules and
 `PYTHONPATH` from Python import resolution. The planner disables bytecode writes.
+The script is intentionally non-executable and has no shebang; invoke it through
+the venv's Python with `-I`, not as a direct executable.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | `status: complete`: every listed hook has a mapping in the bounded catalog (an empty list is vacuously complete). |
 | 1 | Valid supported input, with at least one `unresolved` hook or dependency question. All hooks remain in the output. |
-| 2 | Invalid/unsupported input, file error, or prerequisite error. A JSON `status: error` includes the diagnostic. CLI argument errors use argparse's normal stderr diagnostic. |
+| 2 | Invalid/unsupported input, resource/output limit, file error, or prerequisite error. A JSON `status: error` includes the diagnostic. CLI argument errors use argparse's normal stderr diagnostic. |
 
 **Complete means mapping only.** It does not mean anything is installed,
 resolvable, compatible, executable, safe, or sufficient for security coverage.
@@ -148,6 +150,34 @@ directory, or device. The caller-selected directory and its ancestors may be
 symlinks: this is not a filesystem containment API or an atomic repository
 snapshot. Unsupported platforms without these open flags fail closed.
 
+Input byte limits alone do not bound the output: a shared revision or default
+language version is repeated for every hook. Before constructing the plan, the
+validator enforces these additional limits (string lengths count Unicode code
+points, not encoded bytes):
+
+| Resource | Maximum |
+| --- | --- |
+| Repository entries | 128 |
+| Total hook entries across all repositories | 256 |
+| Each `repo` or `rev` string | 512 characters |
+| Each hook `id`, `language`, or `language_version` | 128 characters |
+| Each `default_language_version` key or value | 128 characters |
+| Encoded plan, including indentation and final newline | 1,048,576 bytes (1 MiB) |
+
+The count and echoed-field bounds limit expansion before any per-hook plan
+objects are built. A second guard incrementally encodes the bounded plan,
+counting actual ASCII JSON bytes (including Unicode escapes), retaining no more
+than the output budget. It does not construct a giant serialized string and
+then check its length. No plan bytes reach stdout until encoding succeeds.
+Exceeding the budget produces only a compact JSON error and exit 2, never a
+partial plan. Non-ASCII input is supported within these bounds; supplementary
+Unicode characters need twelve bytes each when escaped in the output.
+
+JSON error diagnostics are truncated to 512 characters plus an optional `...`
+suffix before encoding, so hostile YAML keys, parser excerpts and paths cannot
+produce unbounded diagnostic output. Even maximally escaped diagnostics fit
+within 8 KiB. CLI argument diagnostics remain argparse's normal stderr output.
+
 Comments, quoted strings and flow-style mappings/sequences work. PyYAML's safe
 scalar semantics apply: booleans/null/numbers are not accepted where strings
 are required. Duplicate string keys are rejected at **every depth**. Mapping
@@ -184,7 +214,9 @@ Inside an approved sandbox with the venv provisioned as above:
 The tests invoke the real CLI in disposable consumers and assert return codes,
 JSON fields, unchanged input, provider collisions, overrides, malicious entries,
 import shadow resistance, missing parser, strict YAML handling, and file/size
-limits. The independent read-only CI workflow runs the same suite on Ubuntu and
+limits. Regressions also cover aggregate repository/hook counts, echoed-field
+boundaries, shared revision amplification, Unicode-escaped output budgeting,
+and bounded errors. The independent read-only CI workflow runs the same suite on Ubuntu and
 macOS with pinned checkout/setup-python actions and Python 3.13.17. Tests do
 launch subprocesses to exercise the CLI; the planner itself does not.
 

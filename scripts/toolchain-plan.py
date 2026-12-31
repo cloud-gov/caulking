@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read-only, advisory dependency mapping; never execute a configured hook."""
 
 import sys
@@ -15,6 +14,12 @@ import stat
 MAX_BYTES = 64 * 1024
 MAX_LINES = 1024
 MAX_DEPTH = 32
+MAX_REPOS = 128
+MAX_HOOKS = 256
+MAX_REFERENCE_CHARS = 512
+MAX_HOOK_FIELD_CHARS = 128
+MAX_OUTPUT_BYTES = 1024 * 1024
+MAX_ERROR_CHARS = 512
 PROVIDERS = frozenset(
     f"https://github.com/cloud-gov/{name}{suffix}"
     for name in ("caulking", "pre-commit-templates")
@@ -185,12 +190,32 @@ def validate_fields(value, fields, where, required=()):
             validate_fields(item, CI_FIELDS, f"{where}.ci")
 
 
+def validate_length(value, limit, where):
+    if len(value) > limit:
+        raise InvalidInput(f"{where} exceeds {limit} characters")
+
+
 def validate_config(config):
     validate_fields(config, ROOT_FIELDS, "config", ("repos",))
+    # Bound aggregate expansion before constructing any per-hook output objects.
+    if len(config["repos"]) > MAX_REPOS:
+        raise InvalidInput("config exceeds 128 repositories")
+    hook_count = 0
+    for provider in config["repos"]:
+        if isinstance(provider, dict) and isinstance(provider.get("hooks"), list):
+            hook_count += len(provider["hooks"])
+    if hook_count > MAX_HOOKS:
+        raise InvalidInput("config exceeds 256 total hooks")
+    for language, version in config.get("default_language_version", {}).items():
+        validate_length(language, MAX_HOOK_FIELD_CHARS, "default_language_version key")
+        validate_length(version, MAX_HOOK_FIELD_CHARS, "default_language_version value")
     for index, provider in enumerate(config["repos"]):
         where = f"repos[{index}]"
         validate_fields(provider, {"repo": "str", "rev": "str", "hooks": "list"},
                         where, ("repo", "hooks"))
+        for key in ("repo", "rev"):
+            if key in provider:
+                validate_length(provider[key], MAX_REFERENCE_CHARS, f"{where}.{key}")
         if not provider["repo"].strip():
             raise InvalidInput(f"{where}.repo must be nonempty")
         if provider["repo"] in ("local", "meta"):
@@ -202,6 +227,9 @@ def validate_config(config):
             location = f"{where}.hooks[{hook_index}]"
             required = ("id", "name", "entry", "language") if provider["repo"] == "local" else ("id",)
             validate_fields(hook, HOOK_FIELDS, location, required)
+            for key in ("id", "language", "language_version"):
+                if key in hook:
+                    validate_length(hook[key], MAX_HOOK_FIELD_CHARS, f"{location}.{key}")
             for key in ("id", "language", "entry", "name", "language_version"):
                 if key in hook and not hook[key].strip():
                     raise InvalidInput(f"{location}.{key} must be nonempty")
@@ -289,6 +317,30 @@ def build_plan(config):
     }
 
 
+def encode_plan(plan):
+    """Buffer at most 1 MiB, counting ASCII JSON escapes and the final newline.
+
+    iterencode avoids a giant temporary serialization. Validation has already
+    bounded echoed scalars, so individual encoder chunks are bounded as well.
+    No partial plan is sent to stdout when the output budget is exceeded.
+    """
+    output = bytearray()
+    encoder = json.JSONEncoder(ensure_ascii=True, indent=2, sort_keys=True)
+    for chunk in encoder.iterencode(plan):
+        encoded = chunk.encode("ascii")
+        if len(output) + len(encoded) + 1 > MAX_OUTPUT_BYTES:
+            raise InvalidInput("encoded plan exceeds 1 MiB output budget")
+        output.extend(encoded)
+    output.extend(b"\n")
+    return output.decode("ascii")
+
+
+def error_json(message):
+    # Diagnostics can contain hostile YAML keys, parser excerpts or paths.
+    message = message[:MAX_ERROR_CHARS] + ("..." if len(message) > MAX_ERROR_CHARS else "")
+    return json.dumps({"status": "error", "error": message}, ensure_ascii=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="directory containing .pre-commit-config.yaml")
@@ -296,7 +348,7 @@ def main():
     try:
         import yaml
     except ImportError:
-        print(json.dumps({"status": "error", "error": "Install PyYAML==6.0.3 in an explicit venv; see docs/toolchain-plan.md"}))
+        print(error_json("Install PyYAML==6.0.3 in an explicit venv; see docs/toolchain-plan.md"))
         return 2
     try:
         if yaml.__version__ != "6.0.3":
@@ -304,10 +356,11 @@ def main():
         config = parse_config(read_config(args.repo), yaml)
         validate_config(config)
         plan = build_plan(config)
+        output = encode_plan(plan)
     except (OSError, ValueError, yaml.YAMLError, RecursionError) as exc:
-        print(json.dumps({"status": "error", "error": str(exc)}))
+        print(error_json(str(exc)))
         return 2
-    print(json.dumps(plan, indent=2, sort_keys=True))
+    sys.stdout.write(output)
     return 0 if plan["complete"] else 1
 
 

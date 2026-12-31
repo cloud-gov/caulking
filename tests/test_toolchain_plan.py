@@ -31,6 +31,9 @@ class ToolchainPlanTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
+        self.assertLessEqual(len(result.stdout.encode("utf-8")), 1024 * 1024)
+        if expected == 2:
+            self.assertLess(len(result.stdout.encode("utf-8")), 8192)
         plan = json.loads(result.stdout)
         if before is not None:
             self.assertEqual(self.config.read_bytes(), before)
@@ -356,6 +359,86 @@ repos:
         plan = self.invoke("repos: []", expected=2, extra_python_args=("-S",))
         self.assertIn("PyYAML==6.0.3", plan["error"])
         self.assertIn("venv", plan["error"])
+
+    def test_aggregate_hook_and_repository_boundaries(self):
+        provider = {"repo": PROVIDER, "rev": REV, "hooks": [{"id": "shellcheck"}] * 256}
+        plan = self.invoke(json.dumps({"repos": [provider]}))
+        self.assertEqual(len(plan["hooks"]), 256)
+        provider["hooks"].append({"id": "shellcheck"})
+        self.assertIn("256 total hooks", self.invoke(json.dumps({"repos": [provider]}), expected=2)["error"])
+        provider["hooks"] = [{"id": "shellcheck"}] * 2
+        repositories = [provider] * 128
+        self.assertEqual(len(self.invoke(json.dumps({"repos": repositories}))["hooks"]), 256)
+        provider["hooks"].append({"id": "shellcheck"})
+        self.assertIn("256 total hooks", self.invoke(json.dumps({"repos": repositories}), expected=2)["error"])
+        provider["hooks"] = []
+        repositories.append(provider)
+        self.assertIn("128 repositories", self.invoke(json.dumps({"repos": repositories}), expected=2)["error"])
+
+    def test_echoed_field_length_boundaries(self):
+        for field in ("repo", "rev"):
+            for length in (512, 513):
+                with self.subTest(field=field, length=length):
+                    provider = {"repo": PROVIDER, "rev": REV, "hooks": [{"id": "shellcheck"}]}
+                    provider[field] = "x" * length
+                    expected = 2 if length == 513 else 1 if field == "repo" else 0
+                    plan = self.invoke(json.dumps({"repos": [provider]}), expected=expected)
+                    if expected == 2:
+                        self.assertIn("512 characters", plan["error"])
+                    else:
+                        self.assertEqual(plan["hooks"][0][field], "x" * length)
+        for field in ("id", "language", "language_version"):
+            for length in (128, 129):
+                with self.subTest(field=field, length=length):
+                    hook = {"id": "shellcheck", field: "x" * length}
+                    expected = 2 if length == 129 else 0 if field == "language_version" else 1
+                    plan = self.invoke(self.remote(hook), expected=expected)
+                    if expected == 2:
+                        self.assertIn("128 characters", plan["error"])
+                    else:
+                        self.assertEqual(plan["hooks"][0][field], "x" * length)
+
+    def test_default_language_version_echo_is_bounded(self):
+        for length in (128, 129):
+            config = {"default_language_version": {"python": "x" * length},
+                      "repos": [{"repo": PROVIDER, "rev": REV,
+                                 "hooks": [{"id": "check-json-selfcontained"}]}]}
+            plan = self.invoke(json.dumps(config), expected=0 if length == 128 else 2)
+            if length == 128:
+                self.assertEqual(plan["hooks"][0]["language_version"], "x" * length)
+            else:
+                self.assertIn("default_language_version value exceeds 128", plan["error"])
+        self.invoke(json.dumps({"repos": [], "default_language_version": {"x" * 129: "default"}}), expected=2)
+
+    def test_small_input_cannot_amplify_large_revision_across_hooks(self):
+        text = 'repos: [{repo: remote, rev: "' + "😀" * 8000 + '", hooks: ['
+        text += ",".join(["{id: x}"] * 4000) + "]}]"
+        self.assertLessEqual(len(text.encode("utf-8")), 65536)
+        self.assertIn("256 total hooks", self.invoke(text, expected=2)["error"])
+
+    def test_output_budget_counts_nonascii_json_escapes_before_stdout(self):
+        provider = {"repo": PROVIDER, "rev": "x" * 512,
+                    "hooks": [{"id": "shellcheck"}] * 256}
+        self.invoke(json.dumps({"repos": [provider]}))
+        provider["rev"] = "😀" * 512  # 512 characters, but 6144 escaped JSON bytes per hook.
+        text = json.dumps({"repos": [provider]}, ensure_ascii=False)
+        self.assertLess(len(text.encode("utf-8")), 65536)
+        error = self.invoke(text, expected=2)
+        self.assertEqual(error, {"status": "error", "error": "encoded plan exceeds 1 MiB output budget"})
+        # Non-ASCII is supported when its aggregate encoded size fits.
+        provider["hooks"] = [{"id": "shellcheck"}]
+        plan = self.invoke(json.dumps({"repos": [provider]}, ensure_ascii=False))
+        self.assertEqual(plan["hooks"][0]["rev"], "😀" * 512)
+
+    def test_hostile_error_text_is_truncated(self):
+        # Stay below YAML's simple-key length limit so schema validation emits
+        # the diagnostic whose truncation this case exercises.
+        text = json.dumps({"repos": [], "😀" * 800: None}, ensure_ascii=False)
+        self.assertLess(len(text.encode("utf-8")), 65536)
+        error = self.invoke(text, expected=2)["error"]
+        self.assertTrue(error.startswith("unsupported key"))
+        self.assertTrue(error.endswith("..."))
+        self.assertLessEqual(len(error), 515)
 
 
 if __name__ == "__main__":
