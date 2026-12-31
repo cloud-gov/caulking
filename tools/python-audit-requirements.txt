@@ -1,0 +1,3 @@
+# Explicit operator-installed audit prerequisites; not a consumer audit target.
+pip-audit==2.10.1
+packaging==24.2

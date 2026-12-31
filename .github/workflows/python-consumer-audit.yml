@@ -1,0 +1,36 @@
+name: Explicit consumer Python audit fixtures
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-fixtures:
+    name: Offline consumer audit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - name: Install explicit scanner prerequisites
+        shell: bash
+        run: |
+          python -I -m venv "$RUNNER_TEMP/consumer-audit-venv"
+          "$RUNNER_TEMP/consumer-audit-venv/bin/python" -I -m pip install --disable-pip-version-check -r tools/python-audit-requirements.txt
+      - name: Run real scanner against loopback fixtures (no live vulnerability database)
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/consumer-audit-venv/bin/python" -I -m unittest discover -s tests -p test_consumer_python_audit.py -v
