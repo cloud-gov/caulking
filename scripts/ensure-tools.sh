@@ -55,6 +55,11 @@ ensure_prek_optional() {
     return 0
   fi
 
+  if have pre-commit; then
+    info "pre-commit already installed: $(command -v pre-commit)"
+    return 0
+  fi
+
   if have uv; then
     info "Installing prek via uv tool..."
     uv tool install prek || true

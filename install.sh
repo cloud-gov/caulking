@@ -48,33 +48,7 @@ install_prek_if_missing() {
 
 install_precommit_if_missing() {
   if have pre-commit; then
-    local existing_path
-    existing_path="$(command -v pre-commit)"
-    debug "pre-commit present: $existing_path"
-
-    # Check if it's from mise/other non-brew sources
-    if [[ "$existing_path" != *"/opt/homebrew"* && "$existing_path" != *"/usr/local"* ]]; then
-      if have brew; then
-        info "pre-commit found at $existing_path (non-Homebrew)"
-        info "Uninstalling from pip/pipx and installing via Homebrew for consistency..."
-
-        # Try to uninstall from pip/pipx
-        if have pip; then
-          pip uninstall -y pre-commit 2>&1 || true
-        fi
-        if have pipx; then
-          pipx uninstall pre-commit 2>&1 || true
-        fi
-
-        # Install via Homebrew
-        if brew install pre-commit 2>&1; then
-          info "pre-commit installed via Homebrew"
-          return 0
-        else
-          warn "Homebrew install encountered issues; checking if pre-commit exists anyway"
-        fi
-      fi
-    fi
+    debug "pre-commit present: $(command -v pre-commit)"
     return 0
   fi
 
@@ -174,8 +148,13 @@ main() {
   chmod +x "$HOOK_WRAPPER_SRC" || true
 
   install_gitleaks_if_missing
-  install_prek_if_missing
-  install_precommit_if_missing
+  # Preserve user-managed runners; only install one if neither is available.
+  if ! have prek && ! have pre-commit; then
+    install_prek_if_missing
+    if ! have prek; then
+      install_precommit_if_missing
+    fi
+  fi
   write_global_gitleaks_config
 
   store_previous_hookspath_if_needed
