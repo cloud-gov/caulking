@@ -42,8 +42,13 @@ FIX_RESULT=""
 
 # Temp file owned by the in-progress fix_file() call, for the cleanup trap.
 TMPFILE=""
+EXPECTED=""
 
 cleanup() {
+  if [ -n "$EXPECTED" ]; then
+    rm -f "$EXPECTED"
+    EXPECTED=""
+  fi
   if [ -n "$TMPFILE" ]; then
     rm -f "$TMPFILE"
     TMPFILE=""
@@ -90,12 +95,59 @@ content_digest() {
   LC_ALL=C tr -d " ${tab}\\n" < "$1" | cksum
 }
 
+# Independent byte-level oracle for sed's only allowed transformation. od and
+# awk avoid locale/text-record ambiguity and never hold file bytes in shell
+# variables. Only pending spaces/tabs are buffered; interior whitespace and
+# every original LF must survive. On an unterminated final line, allow either
+# GNU sed's missing LF or BSD sed's appended LF (including an all-blank tail).
+expected_bytes() {
+  LC_ALL=C od -An -v -tu1 < "$1" | LC_ALL=C awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        byte = $i + 0
+        last = byte
+        if (byte == 32 || byte == 9) {
+          pending = pending byte "\n"
+        } else {
+          if (byte != 10) printf "%s", pending
+          pending = ""
+          print byte
+        }
+      }
+    }
+    END { if (last != 10) print "optional-final-LF" }
+  '
+}
+
+matches_expected_bytes() {
+  LC_ALL=C od -An -v -tu1 < "$1" |
+    EXPECTED_BYTES_FILE="$EXPECTED" LC_ALL=C awk '
+      BEGIN { expected = ENVIRON["EXPECTED_BYTES_FILE"] }
+      {
+        for (i = 1; i <= NF; i++) {
+          rc = (getline want < expected)
+          if (rc != 1 || (want == "optional-final-LF" ? $i != 10 : $i != want)) {
+            failed = 1
+            exit 1
+          }
+        }
+      }
+      END {
+        if (failed) exit 1
+        rc = (getline want < expected)
+        if (rc == 1 && want == "optional-final-LF") rc = (getline want < expected)
+        if (rc != 0) exit 1
+      }
+    '
+}
+
 # fix_file FILE - rewrite FILE without trailing spaces/tabs.
 # Always returns 0; sets FIX_RESULT. Guarantees FILE is either fully rewritten
 # or left byte-identical -- there is no intermediate state.
 fix_file() {
   local file="$1"
-  local path rc mode in_l in_c out_l out_c in_d out_d
+  local path rc mode in_l in_c out_l out_c in_d out_d in_counts out_counts
+  local counts_pattern='^[[:blank:]]*([0-9]+)[[:blank:]]+([0-9]+)[[:blank:]]*$'
   FIX_RESULT="error"
 
   # A name starting with "-" would be parsed as an option by mktemp/chmod/etc.
@@ -182,22 +234,29 @@ fix_file() {
   # otherwise observe. `out_l` may legitimately exceed `in_l` by one on seds
   # that append a missing final newline; that cannot breach the byte ceiling
   # because at least one blank was removed.
+  # Capture separately: read <<< "$(counts ...)" reports read's status, not
+  # wc's, and can accept empty or plausible output from a failed measurement.
+  # Validate exactly two nonnegative decimal integers before using either.
   rc=0
-  read -r in_l in_c <<< "$(counts "$path")" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  in_counts="$(counts "$path")" || rc=$?
+  if [ "$rc" -ne 0 ] || [[ ! "$in_counts" =~ $counts_pattern ]]; then
     printf 'Error: %s: could not measure original; left unchanged\n' \
       "$file" >&2
     cleanup
     return 0
   fi
+  in_l=$((10#${BASH_REMATCH[1]}))
+  in_c=$((10#${BASH_REMATCH[2]}))
   rc=0
-  read -r out_l out_c <<< "$(counts "$TMPFILE")" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  out_counts="$(counts "$TMPFILE")" || rc=$?
+  if [ "$rc" -ne 0 ] || [[ ! "$out_counts" =~ $counts_pattern ]]; then
     printf 'Error: %s: could not measure rewrite; left unchanged\n' \
       "$file" >&2
     cleanup
     return 0
   fi
+  out_l=$((10#${BASH_REMATCH[1]}))
+  out_c=$((10#${BASH_REMATCH[2]}))
   if [ "$out_l" -lt "$in_l" ] || [ "$out_l" -gt $((in_l + 1)) ] ||
     [ "$out_c" -gt "$in_c" ]; then
     printf 'Error: %s: rewrite failed sanity check (%s/%s lines, %s/%s bytes); left unchanged\n' \
@@ -206,7 +265,32 @@ fix_file() {
     return 0
   fi
 
-  # Strongest check: the non-whitespace content must be bit-identical. Catches
+  # Exact transformation check, independent of sed. Counts and a whitespace-
+  # stripped digest alone cannot detect removed indentation/interior spaces or
+  # moved newlines. A failed oracle or comparison is also a processing error.
+  rc=0
+  EXPECTED="$(mktemp "${path}.expected.XXXXXX")" || rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$EXPECTED" ]; then
+    printf 'Error: %s: could not create validation file; left unchanged\n' "$file" >&2
+    cleanup
+    return 0
+  fi
+  rc=0
+  expected_bytes "$path" > "$EXPECTED" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'Error: %s: could not validate original bytes; left unchanged\n' "$file" >&2
+    cleanup
+    return 0
+  fi
+  rc=0
+  matches_expected_bytes "$TMPFILE" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'Error: %s: rewrite was not trailing-whitespace-only; left unchanged\n' "$file" >&2
+    cleanup
+    return 0
+  fi
+
+  # Additional check: the non-whitespace content must be bit-identical. Catches
   # a truncation that happens to preserve the line count and stay under the
   # byte ceiling, which the counts above cannot see.
   rc=0
@@ -281,6 +365,7 @@ fix_file() {
     return 0
   fi
   TMPFILE=""
+  cleanup
   FIX_RESULT="changed"
   return 0
 }

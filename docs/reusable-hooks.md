@@ -47,7 +47,9 @@ repository. Existing Caulking global-hook installations remain separate.
 Prerequisites:
 
 - Git and pre-commit (validation currently pins `pre-commit==4.2.0`).
-- Python 3.9+ for the provider package; validation uses Python 3.12.15.
+- Python 3.9+ for the provider package; the CI matrix uses Python 3.13.17
+  (available for macOS arm64/x64 as well as Ubuntu). Local sandbox validation
+  also uses a Python 3.12 image; it does not replace the cross-platform CI run.
   Pre-commit creates isolated Python environments and installs the package
   using pinned `setuptools==80.9.0`. YAML also installs pinned PyYAML.
   Python entries use `python -I -m ...` so consumer modules and `PYTHONPATH`

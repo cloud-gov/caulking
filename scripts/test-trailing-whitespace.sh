@@ -289,6 +289,123 @@ printf 'ws   \n' > "$d/we ird\$name.txt"
 run "$d" "we ird\$name.txt"
 check "filename with space and \$ fixed" "$(hex "$d/we ird\$name.txt")" "77730a"
 
+# --- 11. failed/malformed counts must not authorize a rewrite ------------
+# Stub only wc -lc, leaving the earlier NUL scan's wc -c calls real. Target
+# original and rewrite measurements independently; a nonzero wc with plausible
+# output is still a failure. Store stub state/logs outside the fixture directory
+# so leftover checks examine every file the fixer could have created.
+real_wc="$(command -v wc)"
+for measurement in original rewrite; do
+  case "$measurement" in
+    original) target=1 ;;
+    rewrite) target=2 ;;
+  esac
+  for fault in fail_empty fail_plausible empty missing extra negative text; do
+    d="$(mkcase "counts_${measurement}_${fault}")"
+    stub="$tmp/counts_stub_${measurement}_${fault}"
+    mkdir -p "$stub"
+    cat > "$stub/wc" << 'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" -eq 1 && "$1" == -lc ]]; then
+  n=0
+  if [[ -f "$WC_STATE_FILE" ]]; then
+    read -r n < "$WC_STATE_FILE"
+  fi
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$WC_STATE_FILE"
+  if [[ "$n" -eq "$WC_TARGET" ]]; then
+    case "$WC_FAULT" in
+      fail_empty) exit 7 ;;
+      fail_plausible) "$REAL_WC" "$@"; exit 7 ;;
+      empty) exit 0 ;;
+      missing) printf '2\n' ;;
+      extra) printf '2 9 10\n' ;;
+      negative) printf '%s\n' '-2 9' ;;
+      text) printf 'two nine\n' ;;
+    esac
+    exit 0
+  fi
+fi
+exec "$REAL_WC" "$@"
+STUB
+    chmod +x "$stub/wc"
+    printf 'a   \nb\t\t\n' > "$d/input.txt"
+    printf 'later   \n' > "$d/later.txt"
+    before="$(hex "$d/input.txt")"
+    RC=0
+    (
+      cd "$d"
+      PATH="$stub:$PATH" REAL_WC="$real_wc" WC_STATE_FILE="$stub/state" \
+        WC_TARGET="$target" WC_FAULT="$fault" "$FIXER" input.txt later.txt
+    ) > "$stub/log" 2>&1 || RC=$?
+    check "counts $measurement/$fault: bytes unchanged" "$(hex "$d/input.txt")" "$before"
+    check "counts $measurement/$fault: exit 2" "$RC" "2"
+    check "counts $measurement/$fault: later file processed" "$(hex "$d/later.txt")" "6c617465720a"
+    check "counts $measurement/$fault: no temp left" "$(listing "$d")" "input.txt later.txt "
+    check "counts $measurement/$fault: targeted diagnostic" \
+      "$(grep -c "could not measure $measurement; left unchanged" "$stub/log" || true)" "1"
+  done
+done
+
+# --- 12. preserve whitespace that is not trailing ------------------------
+# Each lying sed exits successfully, preserves all non-whitespace bytes, keeps
+# the LF count and shrinks the file: the old counts+digest checks accepted it.
+for fault in indentation interior relocated_newline; do
+  d="$(mkcase "exact_$fault")"
+  case "$fault" in
+    indentation)
+      printf '  ab  \n' > "$d/input.txt"
+      output='ab\n'
+      ;;
+    interior)
+      printf 'a b  \n' > "$d/input.txt"
+      output='ab\n'
+      ;;
+    relocated_newline)
+      printf 'ab  \nc\n' > "$d/input.txt"
+      output='a\nbc\n'
+      ;;
+  esac
+  stub="$(mkstub "$d" "#!/bin/sh
+printf '$output'")"
+  before="$(hex "$d/input.txt")"
+  run_stub "$d" "$stub" input.txt
+  check "exact $fault: original unchanged" "$(hex "$d/input.txt")" "$before"
+  check "exact $fault: exit 2" "$RC" "2"
+  check "exact $fault: no temp left" "$(listing "$d" stub)" "input.txt "
+done
+
+# Explicitly permit both sed conventions for an unterminated final line,
+# including a blank tail after an existing LF. Everything else stays exact.
+for ending in absent appended; do
+  for tail in text blank; do
+    d="$(mkcase "final_${ending}_${tail}")"
+    case "$tail" in
+      text)
+        printf '  a b  ' > "$d/input.txt"
+        output='  a b'
+        expected='2020612062'
+        ;;
+      blank)
+        printf 'a\n  ' > "$d/input.txt"
+        output='a\n'
+        expected='610a'
+        ;;
+    esac
+    if [ "$ending" = appended ]; then
+      output="$output\n"
+      expected="${expected}0a"
+    fi
+    stub="$(mkstub "$d" "#!/bin/sh
+printf '$output'")"
+    run_stub "$d" "$stub" input.txt
+    check "final $ending/$tail: permitted bytes" "$(hex "$d/input.txt")" "$expected"
+    check "final $ending/$tail: exit 1" "$RC" "1"
+    check "final $ending/$tail: no temp left" "$(listing "$d" stub)" "input.txt "
+  done
+done
+
 echo ""
 echo "trailing-whitespace tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

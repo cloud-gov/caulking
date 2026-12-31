@@ -36,8 +36,8 @@ noted otherwise.
 
 | Assets | Treatment |
 | --- | --- |
-| `scripts/trailing-whitespace.sh`, `scripts/end-of-file-fixer.sh` | Imported with their atomic-replace, binary/NUL guards, checked write paths, content invariants, mode preservation, and historical comments. |
-| `scripts/test-trailing-whitespace.sh`, `scripts/test-end-of-file-fixer.sh` | Imported regression suites, including original failure injection, permissions, idempotence, symlink, binary, batch, and awkward-filename cases. Historical version references describe source-project regressions, not a new Caulking release. |
+| `scripts/trailing-whitespace.sh`, `scripts/end-of-file-fixer.sh` | Imported with their atomic-replace, binary/NUL guards, checked write paths, content invariants, mode preservation, and historical comments. Trailing-whitespace was subsequently adapted after independent security review: capture each `wc -lc` status separately and validate exactly two nonnegative decimal integers before using the counts; measurement failures clean up and leave the original unchanged with exit 2. |
+| `scripts/test-trailing-whitespace.sh`, `scripts/test-end-of-file-fixer.sh` | Imported regression suites, including original failure injection, permissions, idempotence, symlink, binary, batch, and awkward-filename cases. Added trailing-whitespace injections at both original/rewrite count measurements: failed `wc -lc` with empty or plausible output, plus successful but empty, missing-field, extra-field, negative, or nonnumeric output. Assert unchanged bytes, exit 2, no leftover temporary files, and the targeted measurement diagnostic. Historical version references describe source-project regressions, not a new Caulking release. |
 | `cloud_gov_pre_commit_checks/__init__.py`, `cloud_gov_pre_commit_checks/__main__.py`, `tests/test_python_checks.py` | Imported isolated entry points and parser/unit regressions; JSON stays independent of PyYAML. |
 | `pyproject.toml` | Imported minimal package definition; build dependency narrowed from `setuptools>=61` to `setuptools==80.9.0` for a fixed, Python-3.9-compatible build backend. Version `0.0.0` is internal packaging metadata, not a release announcement. |
 | `scripts/check-merge-conflict.sh` | Adapted marker checker: option-like paths (including `-`) are file paths; distinguish grep's no-match status from read errors, report failures, and continue the batch. |
@@ -48,14 +48,40 @@ noted otherwise.
 | `Makefile`, `.github/workflows/hook-foundation.yml` | Add a separate validation target and read-only Ubuntu/macOS matrix. No change to the existing install/verify workflow or repository lint configuration. |
 | `docs/reusable-hooks.md` | New development-consumer and dependency documentation. |
 
-The action revisions and Python patch version in the new workflow were taken
-from the maintainer workspace's existing pinned CI configuration. Framework
+The action revisions were taken from the maintainer workspace's existing pinned
+CI configuration and subsequently verified by the primary against upstream tags.
+The initial Python 3.12.15 pin was unsuitable for the macOS arm64 runner: setup
+failed because no matching artifact was available. The primary verified Python
+3.13.17 macOS arm64 and x64 artifacts in the upstream `actions/python-versions`
+`versions-manifest.json`; the Ubuntu/macOS workflow now pins that portable
+version, rather than reusing a Linux-only validation pin. Local sandbox testing
+uses a Python 3.12 image; qualification of 3.13.17 on both operating systems is
+the CI matrix's responsibility. Framework
 `pre-commit==4.2.0` exercises the established `language: script` / `python`
 interfaces. `PyYAML==6.0.3` preserves the extraction source's runtime pin;
 `setuptools==80.9.0` pins the package build backend as well as the validation
 environment's copy. These direct pins do not constitute a transitive lockfile,
 artifact-hash verification, or a claim that dependency security has been
 certified.
+
+Independent QA also demonstrated that the inherited whitespace-stripped digest
+was insufficient: a successful but faulty `sed` could remove indentation or
+interior spaces, or relocate a newline, while satisfying counts and digest.
+Trailing-whitespace now additionally validates the exact allowed transformation
+with an independent `od`/`awk` byte-stream oracle, without adding a Python runtime
+dependency. Only spaces/tabs immediately before each original LF or EOF may be
+removed; all other bytes and original LF positions are preserved. For an
+unterminated final line, either no final LF (GNU sed) or one appended LF (BSD
+sed) is explicitly accepted. Validation failures remove both temporary files,
+leave the original untouched, and report exit 2. Original count/digest checks
+remain as additional guards, not substitutes for exact transformation checking.
+
+New regressions inject successful `sed` output that removes indentation or
+interior spaces or relocates a newline, asserting unchanged originals, exit 2,
+and no leftover temporary files. Positive fixtures cover both permitted final-LF
+conventions for text and blank unterminated tails. The count-failure fixtures
+also include a later file that must still be fixed despite the earlier error;
+the aggregate status must remain 2.
 
 The consumer shadow-resistance regression provisions both Python environments
 with clean inputs before introducing hostile modules and `PYTHONPATH`. This
