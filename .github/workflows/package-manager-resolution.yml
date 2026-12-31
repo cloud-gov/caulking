@@ -1,0 +1,39 @@
+name: Installed package manager resolution
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  resolution:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.23.2'
+          package-manager-cache: false
+      - name: Provision real fixture packages separately (network allowed)
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/managers" yarn@1.22.22 pnpm@9.15.9
+      - name: Validate installed-only resolution in the disposable CI worker
+        run: |
+          export PACKAGE_MANAGER_TEST_BIN_DIR="$RUNNER_TEMP/managers/node_modules/.bin"
+          export PACKAGE_MANAGER_TEST_NODE="$(command -v node)"
+          python -I tests/test_package_manager_resolution.py -v
