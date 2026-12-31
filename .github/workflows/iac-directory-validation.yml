@@ -1,0 +1,40 @@
+name: Explicit IaC directory validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provider-free-fixtures:
+    name: Provider-free fixtures (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - name: Offline synthetic contracts
+        run: python -I tests/test_iac_directories.py
+      - name: Explicitly provision checksum-pinned fixture tools
+        run: >-
+          python -I scripts/install-iac-test-tools.py
+          --tool terraform --tool tofu
+          --destination "$RUNNER_TEMP/iac-fixture-tools"
+      - name: Genuine minimum-version integration and offline contracts
+        env:
+          IAC_TEST_BIN_DIR: ${{ runner.temp }}/iac-fixture-tools
+        run: python -I tests/test_iac_directories.py

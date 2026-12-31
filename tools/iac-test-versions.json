@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "verified_on": "2026-12-31",
+  "purpose": "Minimum-qualified integration fixtures, not production version recommendations",
+  "tools": {
+    "terraform": {
+      "version": "1.9.8",
+      "url": "https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_{os}_{arch}.zip",
+      "sha256": {
+        "linux_amd64": "186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8",
+        "linux_arm64": "f85868798834558239f6148834884008f2722548f84034c9b0f62934b2d73ebb",
+        "darwin_amd64": "be591e8c59c49d0cfbc7664d24910a4b43840b89d0a4bbca662149bbf0397e91",
+        "darwin_arm64": "873d7b925d08578fb6bb9c12c7cd92ae73e289e07c360f2fdd69f9036b7baaab"
+      }
+    },
+    "tofu": {
+      "version": "1.9.0",
+      "url": "https://github.com/opentofu/opentofu/releases/download/v1.9.0/tofu_1.9.0_{os}_{arch}.zip",
+      "sha256": {
+        "linux_amd64": "638dd3fb9ecfa6fd9f54a0024b195b12b407c51ccee6f83b18a75a8be79f8214",
+        "linux_arm64": "c66ae849239c2c98bad79e68aae2bd72aac40c03f1071608febcc3a1b51586fc",
+        "darwin_amd64": "190d74b1d834c5daec8d5f9b1ea97945c91a1188b6899f219967fbd39ef28e79",
+        "darwin_arm64": "736bc6138f850331b467c814bbbb8fa307e5291dc8da42a66fbcea8ea768d31e"
+      }
+    }
+  }
+}
