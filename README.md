@@ -82,7 +82,7 @@ Recommended (auto-installed via Homebrew on macOS):
 - `brew` (macOS package manager)
 - `prek` (fast Git hook manager, preferred) **or** `pre-commit` (for running repo-local hooks)
 
-**Note:** If you have `brew` installed, `make install` will automatically install `gitleaks`, `prek`, and `pre-commit` if they're missing. If `pre-commit` is installed from a non-Homebrew source (pip, pipx, mise), it will be migrated to Homebrew for easier updates and version consistency.
+**Note:** `install.sh` preserves any existing `prek` or `pre-commit` on `PATH`, including user-managed installs from pip, pipx, or mise. If neither runner is available and `brew` is installed, it tries `prek` first, then `pre-commit` if `prek` is still unavailable. Runners remain optional; `gitleaks` is required and is installed via Homebrew if missing.
 
 ### Installing gitleaks
 
