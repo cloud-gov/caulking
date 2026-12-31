@@ -30,4 +30,6 @@ jobs:
       - name: Exercise real runners and local system hooks
         run: |
           export PATH="$RUNNER_TEMP/runner-venv/bin:$PATH"
+          prek --version
+          pre-commit --version
           "$RUNNER_TEMP/runner-venv/bin/python" -I -m unittest discover -s tests -p test_repo_hook_runner.py -v

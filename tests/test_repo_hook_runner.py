@@ -37,6 +37,11 @@ class RepoHookRunnerTests(unittest.TestCase):
             raise RuntimeError("install Git and the pinned real runners; integration tests must not skip")
         cls.git = os.path.abspath(cls.git)
         cls.real = {name: os.path.abspath(path) for name, path in cls.real.items()}
+        for name, runner in cls.real.items():
+            probe = subprocess.run([runner, "--version"], capture_output=True, timeout=10)
+            print(f"real runner baseline: {name} path={runner!r} status={probe.returncode} "
+                  f"stdout={probe.stdout[:2048]!r} stderr={probe.stderr[:2048]!r}",
+                  file=sys.stderr)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="hook runner ")
@@ -374,7 +379,9 @@ os.execv({self.real[name]!r}, [{self.real[name]!r}, *sys.argv[1:]])
         for code in (0, 2, 17, 125, 126):
             with self.subTest(code=code):
                 self.wrap("prek", before_exec=f"if sys.argv[1] == 'run': sys.exit({code})")
-                self.assertEqual(self.invoke().returncode, code if code <= 125 else 2)
+                result = self.invoke()
+                self.assertEqual(result.returncode, code if code <= 125 else 2,
+                                 (result.stdout, result.stderr))
 
     def test_output_limit_is_combined_and_bounded(self):
         self.wrap("pre-commit")
@@ -447,6 +454,103 @@ if sys.argv[1] == 'run':
     def test_signalled_runner_maps_to_adapter_error(self):
         self.wrap("prek", before_exec=f"if sys.argv[1] == 'run': os.kill(os.getpid(), {signal.SIGTERM})")
         self.assertEqual(self.invoke().returncode, 2)
+
+    def test_adapter_termination_cleans_up_hook_group(self):
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            for close_pipes in (False, True):
+                with self.subTest(signal=signum, closed_pipes=close_pipes):
+                    ready = self.root / "descendant-ready"
+                    marker = self.root / "termination-escaped"
+                    ready.unlink(missing_ok=True)
+                    marker.unlink(missing_ok=True)
+                    descendant = (
+                        "import os,pathlib,time; "
+                        + ("os.close(1); os.close(2); " if close_pipes else "")
+                        + f"pathlib.Path({str(ready)!r}).touch(); "
+                        + f"time.sleep(2); pathlib.Path({str(marker)!r}).touch()"
+                    )
+                    self.wrap("prek", before_exec=f"""
+if sys.argv[1] == 'run':
+    import subprocess, time
+    subprocess.Popen([{self.python!r}, '-I', '-c', {descendant!r}])
+    if {close_pipes!r}:
+        os.close(1)
+        os.close(2)
+    time.sleep(20)
+""")
+                    with subprocess.Popen(
+                        [self.python, "-I", str(SCRIPT), "--repo", str(self.repo),
+                         "--all-files", "--timeout", "15"],
+                        cwd=self.root, env=self.env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    ) as adapter:
+                        try:
+                            deadline = time.monotonic() + 5
+                            while not ready.exists() and time.monotonic() < deadline:
+                                if adapter.poll() is not None:
+                                    break
+                                time.sleep(0.01)
+                            self.assertTrue(ready.exists(), "hook descendant did not start")
+                            adapter.send_signal(signum)
+                            # A burst exercises repeated termination requests;
+                            # deterministic cleanup-phase injection is below.
+                            for _ in range(10):
+                                adapter.send_signal(signum)
+                            stdout, stderr = adapter.communicate(timeout=5)
+                        finally:
+                            if adapter.poll() is None:
+                                adapter.kill()
+                                adapter.communicate()
+                    self.assertEqual(adapter.returncode, 2, (stdout, stderr))
+                    self.assertIn(f"interrupted by {signum.name}".encode(), stderr)
+                    time.sleep(2.1)
+                    self.assertFalse(marker.exists())
+
+    def test_termination_in_spawn_publication_window_and_cleanup(self):
+        self.wrap("prek")
+        # Run an isolated driver so signal handlers and monkeypatches cannot
+        # affect the test process. Popen still creates a real child. Inject a
+        # signal after spawn but before returning the child's ownership handle,
+        # then inject repeated signals during killpg and wait.
+        driver = f"""
+import os, runpy, signal, subprocess
+namespace = runpy.run_path({str(SCRIPT)!r})
+real_popen = subprocess.Popen
+real_killpg = os.killpg
+children = []
+def spawn(*args, **kwargs):
+    child = real_popen(*args, **kwargs)
+    children.append(child)
+    real_wait = child.wait
+    def wait(*args, **kwargs):
+        os.kill(os.getpid(), signal.SIGHUP)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real_wait(*args, **kwargs)
+    child.wait = wait
+    os.kill(os.getpid(), signal.SIGTERM)
+    return child
+def killpg(*args):
+    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), signal.SIGHUP)
+    return real_killpg(*args)
+subprocess.Popen = spawn
+os.killpg = killpg
+status = namespace['main'](['--repo', {str(self.repo)!r}, '--all-files'])
+assert status == 2, status
+assert len(children) == 1, children
+assert children[0].returncode is not None
+try:
+    os.waitpid(children[0].pid, os.WNOHANG)
+except ChildProcessError:
+    pass
+else:
+    raise AssertionError('direct child was not reaped')
+"""
+        result = subprocess.run([self.python, "-I", "-c", driver],
+                                cwd=self.root, env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertIn(b"interrupted by SIGTERM", result.stderr)
+        self.assertEqual(self.records(self.hook_log), [])
 
 
 if __name__ == "__main__":

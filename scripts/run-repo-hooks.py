@@ -26,17 +26,51 @@ class RunnerError(Exception):
     """An adapter validation or execution failure (exit 2)."""
 
 
+class Termination:
+    """Defer termination until child ownership and cleanup are established."""
+
+    def __init__(self):
+        self.pending = None
+        self.previous = {}
+
+    def record(self, signum, _frame):
+        # Never raise from a handler: Popen may have spawned a child but not
+        # returned it yet, or cleanup may be in killpg/wait. Repeated signals
+        # must not interrupt either critical section. No child mask is changed.
+        if self.pending is None:
+            self.pending = signum
+
+    def install(self):
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            self.previous[signum] = signal.signal(signum, self.record)
+
+    def restore(self):
+        for signum, handler in self.previous.items():
+            signal.signal(signum, handler)
+
+    def check(self):
+        if self.pending is not None:
+            raise RunnerError(f"interrupted by {signal.Signals(self.pending).name}")
+
+
 class Budget:
     """One deadline and combined stdout/stderr allowance for all subprocesses."""
 
-    def __init__(self, seconds):
+    def __init__(self, seconds, termination):
         self.deadline = time.monotonic() + seconds
         self.remaining = OUTPUT_LIMIT
+        self.termination = termination
+
+    def time_left(self):
+        self.termination.check()
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise RunnerError("shared execution deadline exceeded")
+        return left
 
     def run(self, argv, cwd, env):
         captured = [bytearray(), bytearray()]
-        if time.monotonic() >= self.deadline:
-            raise RunnerError("shared execution deadline exceeded")
+        self.time_left()
         with subprocess.Popen(
             argv,
             cwd=cwd,
@@ -47,14 +81,14 @@ class Budget:
             start_new_session=True,
         ) as child:
             try:
+                self.time_left()
                 with selectors.DefaultSelector() as selector:
                     selector.register(child.stdout, selectors.EVENT_READ, 0)
                     selector.register(child.stderr, selectors.EVENT_READ, 1)
                     while selector.get_map():
-                        left = self.deadline - time.monotonic()
-                        if left <= 0:
-                            raise RunnerError("shared execution deadline exceeded")
+                        left = self.time_left()
                         for key, _ in selector.select(min(left, 0.1)):
+                            self.time_left()
                             chunk = os.read(key.fileobj.fileno(), 65536)
                             if not chunk:
                                 selector.unregister(key.fileobj)
@@ -64,13 +98,15 @@ class Budget:
                             captured[key.data].extend(allowed)
                             if len(allowed) != len(chunk):
                                 raise RunnerError("combined subprocess output exceeds 1 MiB")
-                    left = self.deadline - time.monotonic()
-                    if left <= 0:
-                        raise RunnerError("shared execution deadline exceeded")
-                    try:
-                        code = child.wait(timeout=left)
-                    except subprocess.TimeoutExpired as exc:
-                        raise RunnerError("shared execution deadline exceeded") from exc
+                    # A child may close both pipes and continue running. Keep
+                    # observing termination even after there are no readable fds.
+                    while True:
+                        left = self.time_left()
+                        try:
+                            code = child.wait(timeout=min(left, 0.1))
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
             finally:
                 # Also stop descendants retaining pipes or outliving their leader.
                 # This is POSIX process-group cleanup, not a security boundary.
@@ -79,6 +115,7 @@ class Budget:
                 except ProcessLookupError:
                     pass
                 child.wait()
+        self.termination.check()
         return code, bytes(captured[0]), bytes(captured[1])
 
 
@@ -121,9 +158,11 @@ def main(argv=None):
     parser.add_argument("--runner", type=Path, help="absolute executable override")
     parser.add_argument("--timeout", type=timeout_seconds, default=120, metavar="SECONDS")
     args = parser.parse_args(argv)
+    termination = Termination()
     try:
         if os.name != "posix":
             raise RunnerError("only POSIX (Linux/macOS) is supported")
+        termination.install()
         # Ignore ambient Git routing/config injection, including indexed config
         # variables. Retain PATH verbatim and all other operator environment.
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -158,16 +197,20 @@ def main(argv=None):
         repo = args.repo.resolve(strict=True)
         if not repo.is_dir():
             raise RunnerError("--repo must be a repository root directory")
-        budget = Budget(args.timeout)
+        budget = Budget(args.timeout, termination)
         code, stdout, _ = budget.run([git, "rev-parse", "--show-toplevel"], repo, env)
         root = stdout.removesuffix(b"\n")
         if code != 0 or not root or Path(os.fsdecode(root)).resolve() != repo:
             raise RunnerError("--repo must equal Git's physical working-tree root; parent lookup refused")
         config = configuration(repo)
-        code, stdout, _ = budget.run([runner, "--version"], repo, env)
+        code, stdout, stderr = budget.run([runner, "--version"], repo, env)
         match = re.fullmatch(rb"(prek|pre-commit) (\d+)\.(\d+)\.(\d+)\s*", stdout)
         if code != 0 or match is None:
-            raise RunnerError("selected runner version probe failed or identity is unrecognized; no fallback")
+            raise RunnerError(
+                "selected runner version probe failed or identity is unrecognized; no fallback; "
+                f"status={code}, stdout(first 2048 bytes)={stdout[:2048]!r}, "
+                f"stderr(first 2048 bytes)={stderr[:2048]!r}"
+            )
         identity = match[1].decode("ascii")
         if expected_identity is not None and identity != expected_identity:
             raise RunnerError("selected runner reported a different identity; no fallback")
@@ -192,12 +235,15 @@ def main(argv=None):
         sys.stdout.buffer.flush()
         sys.stderr.buffer.write(stderr)
         sys.stderr.buffer.flush()
+        termination.check()
         if not 0 <= code <= 125:
             raise RunnerError(f"selected runner exited with unsupported status {code}; no fallback")
         return code
     except (RunnerError, OSError, ValueError, KeyboardInterrupt) as exc:
         print(f"repo-hook-runner: {exc}", file=sys.stderr)
         return 2
+    finally:
+        termination.restore()
 
 
 if __name__ == "__main__":

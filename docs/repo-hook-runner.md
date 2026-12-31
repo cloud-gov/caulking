@@ -122,6 +122,15 @@ are supported; Windows is not. Output delivery after child cleanup is outside th
 execution deadline: a blocked downstream consumer can delay adapter exit, but
 cannot keep the managed subprocess group alive through output backpressure.
 
+SIGTERM, SIGHUP, and SIGINT request controlled termination with exit 2. Handlers
+record the first signal without raising asynchronously, including while spawning
+a child. The execution loop observes the request at bounded polling intervals
+(up to 0.1 seconds between checks, excluding OS scheduling/spawn delays), then
+kills the group and waits for the direct child before reporting interruption.
+Repeated termination signals cannot interrupt that cleanup. Child signal masks
+are not changed. SIGKILL, interpreter/OS crashes, and detached descendants are
+outside this guarantee; use sandbox-level containment for those cases.
+
 Runner statuses 0–125 are returned unchanged. Adapter validation, I/O, timeout,
 output limit, interruption, signal termination, and statuses above 125 return 2
 with an adapter diagnostic. Framework exit 2 is intentionally ambiguous by status
