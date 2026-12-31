@@ -1,0 +1,60 @@
+# Bounded reusable hook foundation; see docs/provenance/hook-foundation.md.
+- id: check-merge-conflict
+  name: Check for merge conflict markers
+  entry: scripts/check-merge-conflict.sh
+  language: script
+  types: [text]
+  stages: [pre-commit]
+
+- id: check-added-large-files
+  name: Check size of all selected files (added or modified)
+  description: Reject files larger than 500 KiB (not limited to added files)
+  entry: scripts/check-large-files.sh
+  language: script
+  types: [file]
+  args: ['--maxkb=500', '--']
+  stages: [pre-commit]
+
+- id: trailing-whitespace
+  name: Trim trailing whitespace
+  entry: scripts/trailing-whitespace.sh
+  language: script
+  types: [text]
+  stages: [pre-commit]
+
+- id: end-of-file-fixer
+  name: Fix end of file
+  entry: scripts/end-of-file-fixer.sh
+  language: script
+  types: [text]
+  stages: [pre-commit]
+
+- id: check-yaml-selfcontained
+  name: Check YAML syntax (self-contained)
+  description: Validate one safe YAML document per file with pinned PyYAML
+  entry: python -I -m cloud_gov_pre_commit_checks yaml
+  language: python
+  additional_dependencies: [PyYAML==6.0.3]
+  types: [yaml]
+  stages: [pre-commit]
+
+- id: check-json-selfcontained
+  name: Check JSON syntax (self-contained)
+  entry: python -I -m cloud_gov_pre_commit_checks json
+  language: python
+  types: [json]
+  stages: [pre-commit]
+
+- id: bash-syntax
+  name: Bash syntax check
+  entry: scripts/check-bash-syntax.sh
+  language: script
+  types: [shell]
+  stages: [pre-commit]
+
+- id: ruby-check
+  name: Ruby syntax check
+  entry: scripts/check-ruby-syntax.sh
+  language: script
+  types: [ruby]
+  stages: [pre-commit]
