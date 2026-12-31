@@ -1,0 +1,35 @@
+name: Opt-in repository hook runner
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  runner-fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - name: Provision pinned test runners
+        run: |
+          python -I -m venv "$RUNNER_TEMP/runner-venv"
+          "$RUNNER_TEMP/runner-venv/bin/python" -I -m pip install -r tools/hook-runner-test-requirements.txt
+      - name: Exercise real runners and local system hooks
+        run: |
+          export PATH="$RUNNER_TEMP/runner-venv/bin:$PATH"
+          prek --version
+          pre-commit --version
+          "$RUNNER_TEMP/runner-venv/bin/python" -I -m unittest discover -s tests -p test_repo_hook_runner.py -v
