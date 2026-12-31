@@ -1,0 +1,3 @@
+# Real-framework qualification baseline; not an exhaustive compatibility claim.
+prek==0.4.0
+pre-commit==4.2.0
