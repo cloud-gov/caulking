@@ -293,6 +293,33 @@ class InstallerContracts(Fixture):
 class GenuineFloorIntegration(Fixture):
     """Only these tests claim execution against genuine pinned tool binaries."""
 
+    def test_genuine_tofu_loads_each_native_extension(self):
+        executable = Path(os.environ["IAC_TEST_BIN_DIR"]).resolve() / "tofu"
+        fixtures = [
+            ("main.tofu", 'output "broken" { value = var.not_declared }\n'),
+            ("main.tofu.json", json.dumps({
+                "output": {"broken": {"value": "${var.not_declared}"}},
+            })),
+        ]
+        for filename, configuration in fixtures:
+            with self.subTest(extension=filename):
+                directory = f"invalid {filename}"
+                self.config(directory, configuration, filename)
+                # Each selection contains only this extension. A tool ignoring
+                # it would see an empty configuration and incorrectly pass.
+                code, report = self.invoke(executable, [directory], "tofu")
+                self.assertEqual(code, 1, report)
+                self.assertEqual(report["version"], "1.9.0")
+                self.assertEqual(len(report["results"]), 1, report)
+                result = report["results"][0]
+                self.assertEqual(result["status"], "invalid", report)
+                self.assertGreater(result["error_count"], 0, report)
+                self.assertTrue(any(
+                    diagnostic["severity"] == "error"
+                    and diagnostic["summary"] == "Reference to undeclared input variable"
+                    for diagnostic in result["diagnostics"]
+                ), report)
+
     def test_genuine_minimum_versions_and_explicit_nested_validation(self):
         self.config("nested invalid", 'output "broken" { value = missing_reference }\n')
         self.config("nested clean")
