@@ -37,14 +37,47 @@ repository. Existing Caulking global-hook installations remain separate.
 | --- | --- |
 | `check-merge-conflict` | Reject lines beginning with seven `<`, `=`, or `>` characters; report read errors and all failing files. This simple heuristic can flag intentional marker examples. |
 | `check-added-large-files` | Reject every supplied regular, non-symlink file over 500 KiB, including modified files (despite the historical ID). Override with `args: ['--maxkb=1024', '--']`; keep the final `--` so filenames cannot become options. |
-| `trailing-whitespace` | Remove trailing spaces/tabs; return failure when changes require review and re-staging. |
+| `trailing-whitespace` | Remove spaces/tabs immediately before LF or EOF; return failure when changes require review and re-staging. CRLF is preserved: spaces before the CR in `b  \r\n` are not stripped. This is not a line-ending normalizer. |
 | `end-of-file-fixer` | Ensure one trailing LF on nonempty text; leave empty files alone. CRLF is not normalized. Return failure when changes require review and re-staging. |
 | `check-yaml-selfcontained` | UTF-8, one safe YAML document per file using `PyYAML==6.0.3`. Reject Python object tags; not a schema or duplicate-key linter. |
 | `check-json-selfcontained` | UTF-8 JSON using Python's standard parser (including its duplicate-key and NaN semantics); no PyYAML dependency. |
 | `bash-syntax` | Run `bash -n` separately on every shell file; aggregate failures. Bash syntax is not POSIX-shell portability linting. |
 | `ruby-check` | Run `ruby -c` separately on every Ruby file; aggregate failures. |
 
-Prerequisites:
+The historical ID `check-added-large-files` is retained for configuration
+compatibility; its display name explicitly says **added or modified**. It checks
+all selected files rather than consulting Git change status. Consumers can give
+it an additional selection alias without changing its ID:
+
+```yaml
+- id: check-added-large-files
+  alias: check-selected-file-size
+```
+
+## Observed downstream demand
+
+On 2026-12-31, inspection of these public, revision-pinned consumer configs found:
+
+| Consumer snapshot | Selected legacy hooks relevant here |
+| --- | --- |
+| [general-task at 71933cb](https://github.com/cloud-gov/general-task/blob/71933cb6ade8946aac0f0df29ef7be5fd1341faa/.pre-commit-config.yaml) | Conflict, size, trailing whitespace, ambient YAML/JSON |
+| [aws-broker at 25abd6b](https://github.com/cloud-gov/aws-broker/blob/25abd6bad0b40d13f5f4120d10ea66c3e4c12df2/.pre-commit-config.yaml) | Conflict, size, both fixers, ambient YAML/JSON; fixer exclusions protect byte-sensitive fixtures |
+| [deploy-defectdojo at 2384c37](https://github.com/cloud-gov/deploy-defectdojo/blob/2384c37d14a9ec0f3afd4a6b3c69774b4eb9e350/.pre-commit-config.yaml) | Conflict, size, both fixers, ambient YAML/JSON |
+| [Oracle STIG overlay at 10ba2a9](https://github.com/cloud-gov/cg-oracle-database-19c-stig-overlay/blob/10ba2a90dc0b423643558478e09ee67d85848796/.pre-commit-config.yaml) | Conflict, size, both fixers, ambient YAML/JSON; Ruby linting described as future work |
+
+These files select `pre-commit-templates`, **not this new provider**. Configuration
+selection is evidence of demand, not proof of successful runtime execution or a
+complete organization-wide inventory. None of these snapshots selects the new
+self-contained Python variants, `bash-syntax`, or `ruby-check`. Those four IDs
+have synthetic consumer-test coverage here, not demonstrated production adoption.
+The Python package/`pyproject.toml` support the isolated replacement entrypoints;
+the Bash/Ruby wrappers address batch correctness for opt-in syntax checks. The
+fixer code and fault-injection suites protect existing demonstrated fixer use.
+We do not claim every proposed hook is already used downstream; rollout and
+selection of the new IDs remain colleague-review decisions. Preserve consumers'
+exclusions and pins until a separately reviewed migration.
+
+## Runtime prerequisites
 
 - Git and pre-commit (validation currently pins `pre-commit==4.2.0`).
 - Python 3.9+ for the provider package; the CI matrix uses Python 3.13.17

@@ -7,7 +7,7 @@
   stages: [pre-commit]
 
 - id: check-added-large-files
-  name: Check for large files
+  name: Check size of all selected files (added or modified)
   description: Reject files larger than 500 KiB (not limited to added files)
   entry: scripts/check-large-files.sh
   language: script

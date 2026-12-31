@@ -48,8 +48,14 @@ noted otherwise.
 | `Makefile`, `.github/workflows/hook-foundation.yml` | Add a separate validation target and read-only Ubuntu/macOS matrix. No change to the existing install/verify workflow or repository lint configuration. |
 | `docs/reusable-hooks.md` | New development-consumer and dependency documentation. |
 
-The action revisions were taken from the maintainer workspace's existing pinned
-CI configuration and subsequently verified by the primary against upstream tags.
+The action revisions were initially taken from the maintainer workspace's pinned
+CI configuration and verified against upstream tags. Colleague review prompted
+aligning checkout with caulking PR #119: v6.1.0 at
+`d23441a48e516b6c34aea4fa41551a30e30af803`, avoiding an unrelated major-version
+upgrade. The size hook retains its historical ID while its display name now
+explicitly covers added and modified files. Usage documentation records the
+unchanged CRLF limitation and revision-bound downstream configuration evidence;
+it does not claim production adoption of every new hook.
 The initial Python 3.12.15 pin was unsuitable for the macOS arm64 runner: setup
 failed because no matching artifact was available. The primary verified Python
 3.13.17 macOS arm64 and x64 artifacts in the upstream `actions/python-versions`
