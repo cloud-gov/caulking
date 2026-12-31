@@ -1,0 +1,41 @@
+name: Reusable hook foundation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hook-foundation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out provider
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.15'
+      - name: Install validation dependencies in a virtual environment
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hook-foundation-venv"
+          "$RUNNER_TEMP/hook-foundation-venv/bin/python" -m pip install \
+            pre-commit==4.2.0 PyYAML==6.0.3 setuptools==80.9.0
+      - name: Validate reusable hooks (no global installation)
+        shell: bash
+        run: |
+          bash --version
+          ruby --version
+          git --version
+          command -v xxd
+          make check-hook-foundation PYTHON="$RUNNER_TEMP/hook-foundation-venv/bin/python"

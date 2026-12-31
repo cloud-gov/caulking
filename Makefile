@@ -58,6 +58,16 @@ test:
 lint:
 	@./scripts/lint.sh
 
+# Run inside a reviewed, non-root sandbox; dependencies are documented in
+# docs/reusable-hooks.md. This does not install or modify global Git hooks.
+PYTHON ?= python3
+.PHONY: check-hook-foundation
+check-hook-foundation:
+	$(PYTHON) -m unittest discover -s tests -p 'test_python_checks.py' -v
+	$(PYTHON) -I -m unittest discover -s tests -p 'test_hook_foundation.py' -v
+	bash scripts/test-trailing-whitespace.sh
+	bash scripts/test-end-of-file-fixer.sh
+
 ensure-tools:
 	@MIN_GITLEAKS_VERSION="$(MIN_GITLEAKS_VERSION)" ./scripts/ensure-tools.sh
 
