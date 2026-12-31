@@ -1,0 +1,33 @@
+name: Toolchain plan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - name: Install only the planner parser in a venv
+        run: |
+          python3 -I -m venv "$RUNNER_TEMP/toolchain-plan-venv"
+          "$RUNNER_TEMP/toolchain-plan-venv/bin/python" -I -m pip install -r tools/toolchain-plan-requirements.txt
+      - name: Run CLI contract tests
+        run: >-
+          "$RUNNER_TEMP/toolchain-plan-venv/bin/python" -I -m unittest discover
+          -s tests -p test_toolchain_plan.py -v
